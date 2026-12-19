@@ -493,20 +493,39 @@ export const PostgisRegisterTypesPlugin: GraphileConfig.Plugin = {
             return types;
           }
 
-          const includedTypes = new Set<string>();
-          for (const type of types) {
-            const implementations = build.pgGISImplementationsByInterface.get(
-              type.name
-            );
-            if (!implementations) continue;
-            for (const typeName of implementations) {
-              includedTypes.add(typeName);
-            }
-          }
+          const { getNamedType, isInterfaceType, isObjectType } = build.graphql;
+
+          // A field typed as a GIS interface can return any of its
+          // implementations, so those must be in the schema. An interface that
+          // is only present because a narrowed type such as `GeographyPoint`
+          // implements it returns nothing else, and adding its implementations
+          // would publish every subtype in every dimension.
           const result = new Set(types);
-          for (const typeName of includedTypes) {
-            const type = build.getTypeByName(typeName);
-            if (type) result.add(type);
+          const expandedInterfaces = new Set<string>();
+          const queue = [...types];
+          while (queue.length > 0) {
+            const type = queue.pop()!;
+            if (!isObjectType(type) && !isInterfaceType(type)) continue;
+            for (const field of Object.values(type.getFields())) {
+              const fieldType = getNamedType(field.type);
+              if (
+                !isInterfaceType(fieldType) ||
+                expandedInterfaces.has(fieldType.name)
+              ) {
+                continue;
+              }
+              expandedInterfaces.add(fieldType.name);
+              const implementations =
+                build.pgGISImplementationsByInterface.get(fieldType.name) ?? [];
+              for (const typeName of implementations) {
+                const implementation = build.getTypeByName(typeName);
+                if (implementation && !result.has(implementation)) {
+                  result.add(implementation);
+                  // e.g. `geometries` of a collection returns a dimension interface
+                  queue.push(implementation);
+                }
+              }
+            }
           }
           return [...result];
         },
